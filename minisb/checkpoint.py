@@ -6,8 +6,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import mean, median
+
 import numpy as np
-from minisb import validator
+from scipy.stats import binomtest
+
+from minisb import selector, validator
 from minisb.faults import NETEM, parse
 from minisb.worker import qdisc_stats, setup_network
 
@@ -71,6 +75,66 @@ def collect(config, work, stage, block, arm, fault, names, model):
     row["instrumented_s"] = time.monotonic() - start
     row["after"] = telemetry(config["cpu"])
     return row
+
+
+def confirmation(rows, config):
+    pairs = {}
+    for row in rows:
+        pairs.setdefault(row["block"], {})[row["fault"]] = row
+    ratios = {}
+    for block, pair in pairs.items():
+        valid = all(s in pair and pair[s]["installed"] and pair[s]["witness"]["status"] == "ok"
+                    for s in ("none", config["fault"]))
+        if valid:
+            def rate(spec):
+                return median(pair[spec]["witness"]["results"][0]["samples"])
+            ratios[block] = rate(config["fault"]) / rate("none")
+    signs = [r < 1 for r in ratios.values() if r != 1]
+    p_value = binomtest(sum(signs), len(signs), 0.5, alternative="greater").pvalue if signs else 1.0
+    confirmed = [b for b, r in ratios.items() if r <= 1 - config["min_drop"] and p_value < config["effect_p"]]
+    return {"ratios": ratios, "p": p_value, "confirmed": confirmed}
+
+
+def fit(rows, config):
+    refs = [r for r in rows if r["stage"] == "reference"]
+    train = [r for r in rows if r["stage"] == "train"]
+    if any(r["check"]["status"] != "ok" or not r["installed"] for r in refs + train):
+        raise ValueError("incomplete reference or training suite; inspect raw.jsonl")
+    names = config["probes"]
+    centers, rejects = {}, {}
+    for name in names:
+        samples = [v["samples"] for r in refs for v in r["check"]["results"] if v["probe"] == name]
+        center, rejects[name] = validator.criteria(samples, config["criteria_alpha"])
+        centers[name] = center.tolist()
+    scores = [decisions(r["check"]["results"], {"alpha": dict.fromkeys(names, 0), "centers": centers}) for r in train]
+    healthy = [i for i, r in enumerate(train) if r["fault"] == "none"]
+    def bounds(indices, margin):
+        return {n: max(0.0, min(scores[i][n]["similarity"] for i in indices) - margin) for n in names}
+
+    loo_alarms = {}
+    for margin in config["margin_grid"]:
+        count = 0
+        for i in healthy:
+            thresholds = bounds([j for j in healthy if j != i], margin)
+            count += any(scores[i][n]["similarity"] <= thresholds[n] for n in names)
+        loo_alarms[margin] = count
+    eligible = [m for m, k in loo_alarms.items() if k / len(healthy) <= config["max_training_fpr"]]
+    if not eligible:
+        raise ValueError("no margin meets the training suite false-alarm constraint")
+    margin = min(eligible)
+    alpha = bounds(healthy, margin)
+    effect = confirmation(train, config)
+    confirmed = set(effect["confirmed"])
+    hits = {n: {r["block"] for i, r in enumerate(train) if r["fault"] != "none" and
+                r["block"] in confirmed and scores[i][n]["similarity"] <= alpha[n]} for n in names}
+    costs = {n: mean(v["cost_seconds"] for i in healthy for v in train[i]["check"]["results"]
+                     if v["probe"] == n) for n in names}
+    chosen = selector.greedy(costs, hits, target=config["p0"])
+    return {"centers": centers, "rejected_reference_indices": rejects, "alpha": alpha,
+            "margin": margin, "training_loo_suite_alarms": loo_alarms,
+            "train_effect": effect, "train_hits": {n: sorted(v) for n, v in hits.items()},
+            "healthy_cost_s": costs, "selection_order": chosen,
+            "subset": [n for n in names if n in chosen]}
 
 
 def schedule(pairs, arms, rng, fault):

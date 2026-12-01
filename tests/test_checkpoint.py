@@ -1,5 +1,20 @@
-from minisb.checkpoint import schedule
+from minisb.checkpoint import confirmation, schedule
 from random import Random
+
+
+def test_confirmation_uses_independent_pairs_and_gate_per_block():
+    cfg = {"fault": "net_rate:500mbit", "min_drop": 0.05, "effect_p": 0.01}
+    rows = []
+    for block in range(9):
+        for fault in ("none", cfg["fault"]):
+            rate = 100 if fault == "none" else (97 if block == 7 else 50)
+            rows.append({"block": block, "fault": fault, "installed": block != 8,
+                         "witness": {"status": "ok", "results": [{"samples": [rate] * 5}]}})
+    result = confirmation(rows, cfg)
+    assert result["p"] == 1 / 256
+    assert result["confirmed"] == list(range(7))
+    assert 8 not in result["ratios"]
+    assert confirmation(rows[:12], cfg)["confirmed"] == []
 
 
 def test_paired_schedule_is_balanced_in_both_orders():
