@@ -71,3 +71,17 @@ def collect(config, work, stage, block, arm, fault, names, model):
     row["instrumented_s"] = time.monotonic() - start
     row["after"] = telemetry(config["cpu"])
     return row
+
+
+def schedule(pairs, arms, rng, fault):
+    def balanced():
+        seq = [i % 2 for i in range(pairs)]
+        rng.shuffle(seq)
+        return seq
+    order = balanced()
+    flip = {arm: balanced() for arm in arms}
+    for b in range(pairs):
+        for arm in arms[::(-1 if order[b] else 1)]:
+            conditions = [fault, "none"] if flip[arm][b] else ["none", fault]
+            for spec in conditions:
+                yield b, arm, spec
