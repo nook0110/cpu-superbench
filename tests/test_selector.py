@@ -32,3 +32,12 @@ def test_optimal_is_never_more_expensive_than_greedy():
         best = selector.optimal(costs, DETECTIONS, target=target)
         assert sum(costs[n] for n in best) <= sum(costs[n] for n in greedy) + 1e-9
         assert selector.residual_risk(best, DETECTIONS, 1.0) <= target + 1e-9
+
+
+def test_no_detectable_training_cases():
+    empty = {"a": set()}
+    assert selector.coverage(["a"], empty) is None
+    assert selector.residual_risk(["a"], empty, 1.0) is None
+    for choose in (selector.greedy, selector.optimal):
+        with pytest.raises(ValueError, match="no full-suite detections"):
+            choose({"a": 1.0}, empty)
