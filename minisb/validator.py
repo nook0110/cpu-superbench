@@ -1,9 +1,16 @@
 import numpy as np
 
 
+def _sample(values):
+    sample = np.asarray(values, dtype=float)
+    if sample.ndim != 1 or not sample.size or not np.isfinite(sample).all() or np.any(sample < 0):
+        raise ValueError("expected a nonempty vector of finite nonnegative throughputs")
+    return sample
+
+
 def _step_cdfs(observed, criteria):
-    observed = np.sort(np.asarray(observed, dtype=float))
-    criteria = np.sort(np.asarray(criteria, dtype=float))
+    observed = np.sort(_sample(observed))
+    criteria = np.sort(_sample(criteria))
     grid = np.unique(np.concatenate([observed, criteria]))
     cdf_observed = np.searchsorted(observed, grid, side="right") / len(observed)
     cdf_criteria = np.searchsorted(criteria, grid, side="right") / len(criteria)
@@ -11,6 +18,8 @@ def _step_cdfs(observed, criteria):
 
 
 def _integrate(grid, numerator, cdf_a, cdf_b, scale):
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("reference scale must be finite and positive")
     widths = np.diff(grid) / scale
     largest = np.maximum(cdf_a, cdf_b)
     ratio = np.divide(numerator, largest, out=np.zeros_like(numerator), where=largest > 0)
@@ -18,7 +27,7 @@ def _integrate(grid, numerator, cdf_a, cdf_b, scale):
 
 
 def scale_of(criteria):
-    return float(np.median(criteria))
+    return float(np.median(_sample(criteria)))
 
 
 def distance(a, b, scale=None):
@@ -34,7 +43,7 @@ def one_sided_distance(observed, criteria, scale=None):
 
 
 def similarity(a, b, scale=None):
-    return 1.0 - distance(a, b, scale)
+    return 1.0 / (1.0 + distance(a, b, scale))
 
 
 def centroid(samples, scale):
@@ -59,6 +68,6 @@ def criteria(samples, alpha):
 
 
 def verdict(observed, center, alpha):
-    score = 1.0 - one_sided_distance(observed, center)
+    score = 1.0 / (1.0 + one_sided_distance(observed, center))
     return {"similarity": score, "defective": score <= alpha}
 

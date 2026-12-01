@@ -36,3 +36,36 @@ def test_verdict_flags_only_degraded_sample():
     center = np.array([100.0, 101.0, 99.0, 100.5, 99.5])
     assert not validator.verdict([100.2, 99.8, 100.9, 99.1, 100.0], center, 0.95)["defective"]
     assert validator.verdict([90.0, 91.0, 89.0, 90.5, 89.5], center, 0.95)["defective"]
+
+
+def test_broad_reference_keeps_similarity_bounded():
+    ref = [1, 1, 10]
+    obs = [0.5] * 3
+    assert validator.one_sided_distance(obs, ref) == pytest.approx(3.5)
+    assert validator.similarity(obs, ref) == pytest.approx(1 / 4.5)
+    assert validator.verdict(obs, ref, 0.3)["defective"]
+    assert not validator.verdict(obs, ref, 0.2)["defective"]
+
+
+def test_monotonic_conversion_preserves_fixed_center_threshold():
+    ref = [2, 4, 10]
+    old_alpha = 0.8
+    for obs in [[0, 0, 0], [1, 4, 9], ref, [10, 12, 15]]:
+        distance = validator.one_sided_distance(obs, ref)
+        assert validator.verdict(obs, ref, 1 / (2 - old_alpha))["defective"] == (1 - distance <= old_alpha)
+
+
+@pytest.mark.parametrize("ref", [[], [0, 0], [np.nan], [-1, 1]])
+def test_invalid_reference(ref):
+    with pytest.raises(ValueError):
+        validator.verdict([1], ref, 0.9)
+
+
+def test_slow_tail_can_trigger_while_the_median_is_unchanged():
+    center = [10, 10, 10]
+    for observed, expected_score, expected_alarm in [([1, 10, 10], 1 / 1.9, True),
+                                                    ([10, 10, 20], 1.0, False)]:
+        assert np.median(observed) == np.median(center)
+        score = validator.verdict(observed, center, 0.85)
+        assert score["similarity"] == pytest.approx(expected_score)
+        assert score["defective"] == expected_alarm
