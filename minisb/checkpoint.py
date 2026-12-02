@@ -149,3 +149,13 @@ def schedule(pairs, arms, rng, fault):
             conditions = [fault, "none"] if flip[arm][b] else ["none", fault]
             for spec in conditions:
                 yield b, arm, spec
+
+
+def active_rows(raw):
+    rows = []
+    for row in raw:
+        if row["stage"] == "restart":
+            rows = [r for r in rows if r["stage"] != "evaluation" or r["block"] < row["block"]]
+        else:
+            rows.append(row)
+    return rows

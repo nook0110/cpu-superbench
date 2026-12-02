@@ -24,3 +24,13 @@ def test_paired_schedule_is_balanced_in_both_orders():
     for a in ("full", "selected"):
         checks = [fault for _, arm, fault in rows if arm == a]
         assert checks[::2].count("cap") == 4
+
+
+def test_restart_only_supersedes_the_incomplete_evaluation_block():
+    from minisb.checkpoint import active_rows
+    trained = {"stage": "train", "block": 7}
+    previous = {"stage": "evaluation", "block": 6}
+    partial = {"stage": "evaluation", "block": 7, "wall_s": 1}
+    restarted = {"stage": "evaluation", "block": 7, "wall_s": 2}
+    assert active_rows([trained, previous, partial, {"stage": "restart", "block": 7}, restarted]) == [
+        trained, previous, restarted]
