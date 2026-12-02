@@ -1,15 +1,20 @@
+import argparse
 import hashlib
 import json
 import os
+import platform
+import random
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, median
 
 import numpy as np
+from scipy import __version__ as scipy_version
 from scipy.stats import binomtest
 
 from minisb import selector, validator
@@ -160,6 +165,44 @@ def schedule(pairs, arms, rng, fault):
                 yield b, arm, spec
 
 
+def acquire(out, config_path):
+    links = json.loads(subprocess.check_output(["ip", "-j", "link"]))
+    if [v["ifname"] for v in links] != ["lo"]:
+        raise RuntimeError("fresh loopback-only namespace required")
+    os.sched_setaffinity(0, {json.loads(config_path.read_text())["cpu"]})
+    out.mkdir(parents=True, exist_ok=False)
+    config = json.loads(config_path.read_text())
+    save(out / "config.json", config)
+    save(out / "environment.json", {"platform": platform.platform(), "python": platform.python_version(),
+         "numpy": np.__version__, "scipy": scipy_version, "affinity": sorted(os.sched_getaffinity(0)),
+         "blas_threads": os.environ["OPENBLAS_NUM_THREADS"],
+         "interfaces": json.loads(subprocess.check_output(["ip", "-j", "link"])),
+         "cpu_model": next(x.split(':', 1)[1].strip() for x in Path('/proc/cpuinfo').read_text().splitlines()
+                           if x.startswith('model name'))})
+    rng = random.Random(config["seed"])
+    rows = []
+    with tempfile.TemporaryDirectory(dir=out) as tmp, (out / "raw.jsonl").open("x", buffering=1) as log:
+        def episode(stage, block, arm, fault, model=None):
+            names = model["subset"] if arm == "selected" else config["probes"]
+            row = collect(config, Path(tmp), stage, block, arm, fault, names, model)
+            log.write(json.dumps(row, allow_nan=False) + "\n")
+            rows.append(row)
+            print(f"{stage:10} {block+1:2}  {arm:8} {fault:16} {row['check']['status']:8} "
+                  f"{row['wall_s']:.3f}s  alarm={row.get('alarm', 'unscored')}", flush=True)
+            if fault != "none":
+                time.sleep(config["cooldown_s"])
+        for i in range(config["reference_runs"]):
+            episode("reference", i, "full", "none")
+        for b, arm, spec in schedule(config["training_pairs"], ["full"], rng, config["fault"]):
+            episode("train", b, arm, spec)
+        model = fit(rows, config)
+        save(out / "model.json", model)
+        print(f"Frozen subset={model['subset']}, margin={model['margin']}, sha256={digest(out/'model.json')}", flush=True)
+        for b, arm, spec in schedule(config["evaluation_pairs"], ["full", "selected"], rng, config["fault"]):
+            episode("evaluation", b, arm, spec, model)
+    return summarize(out)
+
+
 def active_rows(raw):
     rows = []
     for row in raw:
@@ -170,6 +213,62 @@ def active_rows(raw):
     return rows
 
 
+def resume(out):
+    links = json.loads(subprocess.check_output(["ip", "-j", "link"]))
+    if [v["ifname"] for v in links] != ["lo"]:
+        raise RuntimeError("fresh loopback-only namespace required")
+    config = json.loads((out / "config.json").read_text())
+    os.sched_setaffinity(0, {config["cpu"]})
+    raw = out / "raw.jsonl"
+    rows = active_rows([json.loads(line) for line in raw.read_text().splitlines()])
+    model = json.loads((out / "model.json").read_text())
+    if json.loads(json.dumps(fit(rows, config))) != model:
+        raise ValueError("stored model differs from saved training data")
+    rng = random.Random(config["seed"])
+    list(schedule(config["training_pairs"], ["full"], rng, config["fault"]))
+    planned = list(schedule(config["evaluation_pairs"], ["full", "selected"], rng, config["fault"]))
+    seen = [(r["block"], r["arm"], r["fault"]) for r in rows if r["stage"] == "evaluation"]
+    if seen != planned[:len(seen)] or len(seen) == len(planned):
+        raise ValueError("resume requires a correctly ordered incomplete evaluation")
+    first = planned[len(seen)][0]
+    print(f"Resume block {first+1} in full; frozen model sha256={digest(out/'model.json')}", flush=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp, raw.open("a", buffering=1) as log:
+        log.write(json.dumps({"stage": "restart", "block": first, "utc": datetime.now(timezone.utc).isoformat(),
+                              "superseded_episodes": sum(b == first for b, _, _ in seen)}) + "\n")
+        for b, arm, spec in planned:
+            if b < first:
+                continue
+            names = model["subset"] if arm == "selected" else config["probes"]
+            row = collect(config, Path(tmp), "evaluation", b, arm, spec, names, model)
+            log.write(json.dumps(row, allow_nan=False) + "\n")
+            print(f"evaluation {b+1:2}  {arm:8} {spec:16} {row['check']['status']:8} "
+                  f"{row['wall_s']:.3f}s  alarm={row.get('alarm')}", flush=True)
+            if spec != "none":
+                time.sleep(config["cooldown_s"])
+    return summarize(out)
+
+
 def summarize(out):
     from minisb.checkpoint_report import report
     return report(out)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["run", "resume", "report", "_isolated", "_resume"])
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    args = parser.parse_args()
+    if args.action in ("run", "resume"):
+        if args.action == "run" and args.output.exists():
+            parser.error("output already exists; choose a fresh directory")
+        env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        os.execvpe("unshare", ["unshare", "-rn", sys.executable, "-m", "minisb.checkpoint",
+                               "_isolated" if args.action == "run" else "_resume", str(args.output), "--config", str(args.config)], env)
+    if args.action == "_resume":
+        return resume(args.output)
+    return acquire(args.output, args.config) if args.action == "_isolated" else summarize(args.output)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
