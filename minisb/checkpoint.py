@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import signal
@@ -17,6 +18,14 @@ from minisb.worker import qdisc_stats, setup_network
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "configs/checkpoint-2.json"
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def worker(names, count, config, work):
@@ -159,3 +168,8 @@ def active_rows(raw):
         else:
             rows.append(row)
     return rows
+
+
+def summarize(out):
+    from minisb.checkpoint_report import report
+    return report(out)
