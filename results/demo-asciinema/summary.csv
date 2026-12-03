@@ -1,0 +1,4 @@
+variant,tests,confirmed_hits,confirmed_total,normal_alarms,completed_normals,incomplete_checks,estimated_probe_s_healthy,median_wall_s_healthy,median_wall_s_capped
+full,8,8,8,1,8,0,4.937154890873899,4.946341053499964,5.369624301999465
+projected,1,8,8,0,8,0,0.5618682751251072,,
+selected,1,8,8,0,8,0,0.5618682751251072,0.6265227584999593,1.0012834085000577

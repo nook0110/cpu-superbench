@@ -1,0 +1,43 @@
+{
+  "fault": "net_rate:500mbit",
+  "witness": "net_throughput",
+  "probes": [
+    "cpu_sha256",
+    "cpu_matmul",
+    "mem_copy",
+    "mem_random",
+    "disk_fsync",
+    "disk_randread",
+    "net_throughput",
+    "net_rtt"
+  ],
+  "cpu": 3,
+  "reference_runs": 5,
+  "training_pairs": 8,
+  "evaluation_pairs": 8,
+  "seed": 20261202,
+  "warmup_s": 0.05,
+  "window_s": 0.1,
+  "samples": 5,
+  "witness_samples": 3,
+  "timeout_s": 30,
+  "cooldown_s": 1.0,
+  "min_drop": 0.05,
+  "effect_p": 0.01,
+  "criteria_alpha": 0.8,
+  "margin_grid": [
+    0.02,
+    0.05,
+    0.075,
+    0.1,
+    0.15,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.75,
+    1.0
+  ],
+  "max_training_fpr": 0.05,
+  "p0": 0.05
+}
